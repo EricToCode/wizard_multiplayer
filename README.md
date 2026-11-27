@@ -11,9 +11,10 @@ npm test           # game-logic unit tests
 ```
 Open several browser tabs to simulate players — each tab is its own player, and refreshing a tab rejoins the same seat.
 
-## House rules (host toggles in lobby)
-- **Trump must be broken** – you can't lead trump until someone has played trump on a non-trump trick, unless you hold only trump (plus Wizards/Jesters).
-- **Screw the dealer** – the dealer's bid can't make the total bids equal the number of cards dealt.
+## House rules (host picks in lobby)
+- **Trump must be broken** (on by default) – you can't lead trump until someone has played trump on a non-trump trick, unless you hold only trump (plus Wizards/Jesters). After a Jester lead, the first regular card counts as the lead, so it can't be trump either.
+- **Screw the dealer** (on by default) – the dealer's bid can't make the total bids equal the number of cards dealt. Unavailable with blind bidding.
+- **Bidding** – *Open* (in turn, visible), *Blind* (simultaneous and secret, revealed once all are in), or *Double-blind* (secret until the round ends).
 
 ## Deploy free on Render
 1. Push this folder to a GitHub repo.

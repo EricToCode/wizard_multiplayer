@@ -107,6 +107,64 @@ test('trump breaking: discarding trump on non-trump trick breaks it', () => {
   assert.deepEqual(s.history.at(-1).deltas, { a: -10, b: -10, c: 20 });
 });
 
+test('trump breaking: after a jester lead, first regular card cannot be trump', () => {
+  const opts = { trumpSuit: 'hearts', trumpBreaking: true };
+  const hand = [N('hearts', 9), N('clubs', 3), W()];
+  assert.deepEqual(ids(g.legalCards(hand, plays(J()), opts)), ids([N('clubs', 3), W()]));
+  assert.deepEqual(ids(g.legalCards(hand, plays(J(1), J(2)), opts)), ids([N('clubs', 3), W()]));
+  // only trump (plus specials) -> allowed
+  assert.equal(g.legalCards([N('hearts', 9), J(3)], plays(J()), opts).length, 2);
+  // once broken -> allowed
+  assert.equal(g.legalCards(hand, plays(J()), { ...opts, trumpBroken: true }).length, 3);
+  // wizard lead -> no suit, trump may be played (and will break trump)
+  assert.equal(g.legalCards(hand, plays(W(2)), opts).length, 3);
+});
+
+test('settings: defaults and blind modes disable screw-the-dealer', () => {
+  assert.deepEqual(g.normalizeSettings(), { trumpBreaking: true, screwTheDealer: true, bidding: 'open' });
+  assert.equal(g.normalizeSettings({ bidding: 'blind', screwTheDealer: true }).screwTheDealer, false);
+  assert.equal(g.normalizeSettings({ bidding: 'doubleBlind' }).screwTheDealer, false);
+  assert.equal(g.normalizeSettings({ bidding: 'bogus' }).bidding, 'open');
+});
+
+function biddingGame(bidding) {
+  const s = g.createGame(['a', 'b', 'c'], { bidding });
+  if (s.phase === 'chooseTrump') g.chooseTrump(s, 'a', 'spades');
+  return s;
+}
+
+test('blind bidding: any order, final, hidden until all bid', () => {
+  const s = biddingGame('blind');
+  assert.equal(s.settings.screwTheDealer, false);
+  assert.equal(g.placeBid(s, 'a', 1), null); // dealer bids first: fine in blind
+  assert.equal(g.placeBid(s, 'a', 0), 'You already bid');
+  assert.deepEqual(g.visibleBids(s, 'a'), { a: 1 });
+  assert.deepEqual(g.visibleBids(s, 'b'), {});
+  assert.equal(g.needsToBid(s, 'a'), false);
+  assert.equal(g.needsToBid(s, 'b'), true);
+  assert.equal(g.needsToBid(s, 'c'), true);
+  assert.equal(g.placeBid(s, 'c', 0), null);
+  assert.equal(g.placeBid(s, 'b', 0), null); // total = 1 = round: allowed, no screw-the-dealer
+  assert.equal(s.phase, 'playing');
+  assert.equal(s.turn, s.leader);
+  assert.deepEqual(g.visibleBids(s, 'b'), { a: 1, b: 0, c: 0 });
+});
+
+test('double-blind bidding: hidden through play, revealed at round end', () => {
+  const s = biddingGame('doubleBlind');
+  for (const p of ['b', 'a', 'c']) assert.equal(g.placeBid(s, p, 0), null);
+  assert.equal(s.phase, 'playing');
+  assert.deepEqual(g.visibleBids(s, 'b'), { b: 0 });
+  const pid = s.players[s.turn];
+  for (let i = 0; i < 3; i++) {
+    const p = s.players[s.turn];
+    assert.equal(g.playCard(s, p, g.legalCardsFor(s, p)[0].id), null);
+  }
+  assert.ok(pid);
+  assert.equal(s.phase, 'roundEnd');
+  assert.deepEqual(g.visibleBids(s, 'b'), { a: 0, b: 0, c: 0 });
+});
+
 test('scoring', () => {
   assert.equal(g.scoreFor(0, 0), 20);
   assert.equal(g.scoreFor(3, 3), 50);

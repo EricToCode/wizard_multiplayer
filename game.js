@@ -29,12 +29,27 @@ function totalRounds(numPlayers) {
   return 60 / numPlayers;
 }
 
+const BIDDING_MODES = ['open', 'blind', 'doubleBlind'];
+const DEFAULT_SETTINGS = { trumpBreaking: true, screwTheDealer: true, bidding: 'open' };
+
+// Validate settings. Screw-the-dealer only makes sense with open (sequential) bidding.
+function normalizeSettings(settings = {}) {
+  const s = { ...DEFAULT_SETTINGS, ...settings };
+  const out = {
+    trumpBreaking: !!s.trumpBreaking,
+    screwTheDealer: !!s.screwTheDealer,
+    bidding: BIDDING_MODES.includes(s.bidding) ? s.bidding : 'open',
+  };
+  if (out.bidding !== 'open') out.screwTheDealer = false;
+  return out;
+}
+
 function createGame(playerIds, settings = {}, rng = Math.random) {
   const n = playerIds.length;
   if (n < 3 || n > 6) throw new Error('Wizard needs 3–6 players');
   const state = {
     players: [...playerIds],
-    settings: { trumpBreaking: false, screwTheDealer: false, ...settings },
+    settings: normalizeSettings(settings),
     totalRounds: totalRounds(n),
     round: 0,
     scores: Object.fromEntries(playerIds.map((p) => [p, 0])),
@@ -94,19 +109,44 @@ function forbiddenBid(state, pid) {
   return f >= 0 ? f : null;
 }
 
+const isBlind = (state) => state.settings.bidding !== 'open';
+
 function placeBid(state, pid, bid) {
   if (state.phase !== 'bidding') return 'Not bidding now';
-  if (currentPlayer(state) !== pid) return 'Not your turn';
+  if (!state.players.includes(pid)) return 'You are not in this game';
+  if (isBlind(state)) {
+    // Blind bidding: everyone bids at once, in any order; bids are final.
+    if (pid in state.bids) return 'You already bid';
+  } else if (currentPlayer(state) !== pid) {
+    return 'Not your turn';
+  }
   if (!Number.isInteger(bid) || bid < 0 || bid > state.round) return 'Invalid bid';
   if (forbiddenBid(state, pid) === bid) return `Dealer can't bid ${bid} (bids can't total ${state.round})`;
   state.bids[pid] = bid;
   if (Object.keys(state.bids).length === state.players.length) {
     state.phase = 'playing';
     state.turn = state.leader;
-  } else {
+  } else if (!isBlind(state)) {
     state.turn = (state.turn + 1) % state.players.length;
   }
   return null;
+}
+
+// Whether `pid` still needs to bid right now.
+function needsToBid(state, pid) {
+  if (state.phase !== 'bidding') return false;
+  return isBlind(state) ? !(pid in state.bids) : currentPlayer(state) === pid;
+}
+
+// The bids `pid` is allowed to see. Blind: hidden until everyone has bid.
+// Double-blind: hidden until the round is over (they appear in history).
+function visibleBids(state, pid) {
+  const mode = state.settings.bidding;
+  const hidden =
+    (mode === 'blind' && state.phase === 'bidding') ||
+    (mode === 'doubleBlind' && (state.phase === 'bidding' || state.phase === 'playing'));
+  if (!hidden) return state.bids;
+  return pid in state.bids ? { [pid]: state.bids[pid] } : {};
 }
 
 // Suit that must be followed, or null if none (nothing led yet, only jesters, or a wizard came first).
@@ -118,9 +158,15 @@ function ledSuit(trick) {
   return null;
 }
 
+// True while the trick has no "real" lead yet: empty, or only Jesters so far.
+// The first regular card after that is treated as the lead for trump breaking.
+function noLeadYet(trick) {
+  return trick.every((p) => p.card.type === 'jester');
+}
+
 function legalCards(hand, trick, { trumpSuit = null, trumpBroken = false, trumpBreaking = false } = {}) {
   const isTrump = (c) => c.type === 'normal' && c.suit === trumpSuit;
-  if (trick.length === 0) {
+  if (noLeadYet(trick)) {
     if (trumpBreaking && trumpSuit && !trumpBroken) {
       const hasNonTrumpNormal = hand.some((c) => c.type === 'normal' && !isTrump(c));
       if (hasNonTrumpNormal) return hand.filter((c) => !isTrump(c));
@@ -187,7 +233,7 @@ function playCard(state, pid, cardId) {
   const card = hand.find((c) => c.id === cardId);
   if (!card) return "You don't have that card";
   if (!legalCardsFor(state, pid).includes(card)) {
-    return state.trick.length === 0 ? "Trump hasn't been broken yet" : 'You must follow suit';
+    return noLeadYet(state.trick) ? "Trump hasn't been broken yet" : 'You must follow suit';
   }
 
   hand.splice(hand.indexOf(card), 1);
@@ -222,6 +268,12 @@ function nextRound(state, rng = Math.random) {
 
 module.exports = {
   SUITS,
+  BIDDING_MODES,
+  DEFAULT_SETTINGS,
+  normalizeSettings,
+  needsToBid,
+  visibleBids,
+  noLeadYet,
   createDeck,
   shuffle,
   totalRounds,

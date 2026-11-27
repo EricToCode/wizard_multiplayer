@@ -43,6 +43,7 @@ function viewFor(room, pid) {
   if (!s) return view;
   const hand = (s.hands[pid] || []).slice().sort((a, b) => sortKey(a) - sortKey(b));
   const yourTurn = s.players[s.turn] === pid;
+  const needBid = game.needsToBid(s, pid);
   view.game = {
     phase: s.phase,
     round: s.round,
@@ -53,7 +54,10 @@ function viewFor(room, pid) {
     trumpCard: s.trumpCard,
     trumpSuit: s.trumpSuit,
     trumpBroken: s.trumpBroken,
-    bids: s.bids,
+    settings: s.settings, // the rules this game is actually using
+    bids: game.visibleBids(s, pid),
+    hasBid: Object.keys(s.bids),
+    needBid,
     tricksWon: s.tricksWon,
     scores: s.scores,
     trick: s.trick,
@@ -62,7 +66,7 @@ function viewFor(room, pid) {
     handCounts: Object.fromEntries(s.players.map((p) => [p, s.hands[p].length])),
     hand,
     legal: yourTurn && s.phase === 'playing' ? game.legalCardsFor(s, pid).map((c) => c.id) : [],
-    forbiddenBid: yourTurn && s.phase === 'bidding' ? game.forbiddenBid(s, pid) : null,
+    forbiddenBid: needBid ? game.forbiddenBid(s, pid) : null,
   };
   return view;
 }
@@ -132,7 +136,7 @@ io.on('connection', (socket) => {
       code: newCode(),
       players: [],
       hostId: cleanId(playerId),
-      settings: { trumpBreaking: false, screwTheDealer: false },
+      settings: game.normalizeSettings(),
       state: null,
       cleanupTimer: null,
     };
@@ -162,10 +166,7 @@ io.on('connection', (socket) => {
   socket.on('updateSettings', (settings = {}) => {
     if (!room || room.hostId !== pid) return fail('Only the host can change settings');
     if (room.state) return fail('Game already started');
-    room.settings = {
-      trumpBreaking: !!settings.trumpBreaking,
-      screwTheDealer: !!settings.screwTheDealer,
-    };
+    room.settings = game.normalizeSettings(settings);
     broadcast(room);
   });
 

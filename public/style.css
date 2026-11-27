@@ -199,3 +199,4 @@ button.card { cursor: pointer; }
   .card .label { display: none; }
   .panel { margin: 16px auto; padding: 18px; }
 }
+.setting.unavailable { opacity: 0.5; cursor: not-allowed; }

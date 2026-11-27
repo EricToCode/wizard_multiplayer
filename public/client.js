@@ -137,11 +137,23 @@ function leaveButton() {
 function renderLobby() {
   const isHost = view.hostId === view.you;
   const link = `${location.origin}${location.pathname}#${view.code}`;
-  const setting = (key, label, desc) => h('label', { className: 'setting' },
-    h('input', { type: 'checkbox', checked: view.settings[key], disabled: !isHost, onchange: (e) => {
+  const blind = view.settings.bidding !== 'open';
+  const option = (input, label, desc) => h('label', { className: `setting${input.disabled && isHost ? ' unavailable' : ''}` },
+    input,
+    h('span', {}, h('strong', {}, label), h('br'), h('small', { className: 'muted' }, desc)),
+  );
+  const setting = (key, label, desc, unavailable = false) => option(
+    h('input', { type: 'checkbox', checked: view.settings[key], disabled: !isHost || unavailable, onchange: (e) => {
       socket.emit('updateSettings', { ...view.settings, [key]: e.target.checked });
     } }),
-    h('span', {}, h('strong', {}, label), h('br'), h('small', { className: 'muted' }, desc)),
+    label, desc,
+  );
+  const biddingOption = (mode, label, desc) => option(
+    h('input', { type: 'radio', name: 'bidding', checked: view.settings.bidding === mode, disabled: !isHost, onchange: () => {
+      // Server also forces screw-the-dealer off for blind modes.
+      socket.emit('updateSettings', { ...view.settings, bidding: mode, screwTheDealer: mode === 'open' && view.settings.screwTheDealer });
+    } }),
+    label, desc,
   );
   const n = view.players.length;
   return h('div', { className: 'panel lobby' },
@@ -152,8 +164,13 @@ function renderLobby() {
     h('ul', { className: 'players' }, view.players.map((p) =>
       h('li', {}, p.name, p.id === view.hostId ? ' 👑' : '', p.id === view.you ? h('span', { className: 'muted' }, ' (you)') : ''))),
     h('h3', {}, 'House rules'),
-    setting('trumpBreaking', 'Trump must be broken', 'No leading trump until someone has played trump on a non-trump trick (unless you only hold trump).'),
-    setting('screwTheDealer', 'Screw the dealer', "The dealer's bid can't make total bids equal the number of cards dealt."),
+    setting('trumpBreaking', 'Trump must be broken', 'No leading trump (including the first regular card after Jesters) until someone has played trump on a non-trump trick, unless you only hold trump.'),
+    setting('screwTheDealer', 'Screw the dealer',
+      blind ? 'Not available with blind bidding.' : "The dealer's bid can't make total bids equal the number of cards dealt.", blind),
+    h('h3', {}, 'Bidding'),
+    biddingOption('open', 'Open', 'Bid in turn order, starting left of the dealer. Everyone sees each bid.'),
+    biddingOption('blind', 'Blind', 'Everyone bids at the same time without seeing others. Bids are revealed once all are in.'),
+    biddingOption('doubleBlind', 'Double-blind', 'Everyone bids secretly, and bids stay hidden until the round ends.'),
     isHost
       ? h('button', { className: 'primary', disabled: n < 3, onclick: () => socket.emit('startGame') }, n < 3 ? `Need ${3 - n} more player${3 - n > 1 ? 's' : ''}` : 'Start game')
       : h('p', { className: 'muted' }, 'Waiting for the host to start…'),
@@ -165,6 +182,10 @@ function renderGame() {
   const me = view.you;
   const turnPid = g.order[g.turn];
   const myTurn = turnPid === me;
+  const blind = g.settings.bidding !== 'open';
+  const hasBid = new Set(g.hasBid);
+  // What to show in a seat's "Bid" slot: the bid, ✓ (bid but hidden), or – (not yet).
+  const bidLabel = (pid) => (pid in g.bids ? g.bids[pid] : hasBid.has(pid) ? (g.phase === 'bidding' ? '✓' : '?') : '–');
 
   // Top bar
   const trumpInfo = g.trumpSuit
@@ -178,11 +199,13 @@ function renderGame() {
   // Scoreboard
   const board = h('div', { className: 'scoreboard' }, g.order.map((pid, i) => {
     const p = view.players.find((x) => x.id === pid) || {};
-    const active = i === g.turn && ['chooseTrump', 'bidding', 'playing'].includes(g.phase);
+    const active = g.phase === 'bidding' && blind
+      ? !hasBid.has(pid)
+      : i === g.turn && ['chooseTrump', 'bidding', 'playing'].includes(g.phase);
     return h('div', { className: `seat${active ? ' active' : ''}${pid === me ? ' me' : ''}${p.connected === false ? ' offline' : ''}` },
       h('div', { className: 'seat-name' }, i === g.dealer ? '🎴 ' : '', p.name || '?', p.connected === false ? ' (offline)' : ''),
       h('div', { className: 'seat-stats' },
-        `Bid ${g.bids[pid] ?? '–'} · Won ${g.tricksWon[pid]} · 🂠${g.handCounts[pid]}`),
+        `Bid ${bidLabel(pid)} · Won ${g.tricksWon[pid]} · 🂠${g.handCounts[pid]}`),
       h('div', { className: 'seat-score' }, g.scores[pid]),
     );
   }));
@@ -192,7 +215,7 @@ function renderGame() {
     h('div', { className: 'muted' }, 'Trump card'),
     g.trumpCard ? cardEl(g.trumpCard, { small: true }) : h('div', { className: 'card small empty' }, '—'),
     h('div', {}, trumpInfo),
-    view.settings.trumpBreaking && g.trumpSuit
+    g.settings.trumpBreaking && g.trumpSuit
       ? h('div', { className: g.trumpBroken ? 'badge on' : 'badge' }, g.trumpBroken ? 'Trump broken' : 'Trump not broken')
       : null,
   );
@@ -215,18 +238,26 @@ function renderGame() {
         h('div', { className: 'row' }, SUITS.map((s) => h('button', { onclick: () => socket.emit('chooseTrump', { suit: s }) }, suitText(s)))));
     } else prompt.append(`Waiting for ${nameOf(turnPid)} (dealer) to choose trump…`);
   } else if (g.phase === 'bidding') {
-    if (myTurn) {
+    const modeNote = g.settings.bidding === 'blind' ? 'Blind bidding: bids are revealed once everyone has bid.'
+      : g.settings.bidding === 'doubleBlind' ? 'Double-blind bidding: bids stay hidden until the round ends.' : null;
+    if (g.needBid) {
       const bids = [];
       for (let n = 0; n <= g.round; n++) {
         bids.push(h('button', { className: 'bid', disabled: n === g.forbiddenBid, title: n === g.forbiddenBid ? 'Not allowed (screw the dealer)' : '', onclick: () => socket.emit('bid', { n }) }, n));
       }
       prompt.append(h('div', {}, 'How many tricks will you win?'), h('div', { className: 'row wrap' }, bids));
+    } else if (blind) {
+      const waiting = g.order.filter((p) => !hasBid.has(p)).map(nameOf);
+      prompt.append(h('div', {}, `You bid ${g.bids[me]}. Waiting for ${waiting.join(', ')}…`));
     } else prompt.append(`Waiting for ${nameOf(turnPid)} to bid…`);
+    if (modeNote) prompt.append(h('div', { className: 'muted' }, modeNote));
   } else if (g.phase === 'playing') {
     const totalBids = Object.values(g.bids).reduce((a, b) => a + b, 0);
     prompt.append(
       h('div', {}, myTurn ? h('strong', {}, 'Your turn — play a card') : `Waiting for ${nameOf(turnPid)} to play…`),
-      h('div', { className: 'muted' }, `Total bids: ${totalBids} of ${g.round} tricks`),
+      h('div', { className: 'muted' }, g.settings.bidding === 'doubleBlind'
+        ? `Your bid: ${g.bids[me]} · other bids are hidden until the round ends`
+        : `Total bids: ${totalBids} of ${g.round} tricks`),
     );
   } else if (g.phase === 'roundEnd' || g.phase === 'gameOver') {
     const last = g.history[g.history.length - 1];
