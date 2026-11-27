@@ -94,7 +94,14 @@ function suitText(suit) {
 
 // ---------- screens ----------
 function render() {
-  app.replaceChildren(!view ? renderHome() : !view.game ? renderLobby() : renderGame());
+  const love = !!view && view.gameType === 'loveletter';
+  document.body.classList.toggle('love', love);
+  document.title = !view ? 'Card Games Online' : love ? 'Love Letter Online' : 'Wizard Online';
+  let screen;
+  if (!view) screen = renderHome();
+  else if (love) screen = view.game ? renderLoveGame() : renderLoveLobby(); // see loveletter.js
+  else screen = view.game ? renderGame() : renderLobby();
+  app.replaceChildren(screen);
 }
 
 function renderHome() {
@@ -106,11 +113,22 @@ function renderHome() {
     store.set('wizardName', name);
     return name;
   };
+  const create = (gameType) => () => { const name = getName(); if (name) socket.emit('createRoom', { name, playerId, gameType }); };
+  const pick = (cls, icon, title, desc, players, label, gameType) => h('div', { className: `game-pick ${cls}` },
+    h('div', { className: 'pick-icon' }, icon),
+    h('div', { className: 'pick-title' }, title),
+    h('div', { className: 'pick-desc' }, desc),
+    h('div', { className: 'pick-players' }, players),
+    h('button', { className: 'primary', onclick: create(gameType) }, label),
+  );
   return h('div', { className: 'panel home' },
-    h('h1', {}, '🧙 Wizard'),
-    h('p', { className: 'muted' }, 'The trick-taking game of bids and wizards. 3–6 players.'),
+    h('h1', {}, '🃏 Card Games'),
+    h('p', { className: 'muted' }, 'Enter your name, then create a room and share the code with friends.'),
     nameInput,
-    h('button', { className: 'primary', onclick: () => { const name = getName(); if (name) socket.emit('createRoom', { name, playerId }); } }, 'Create room'),
+    h('div', { className: 'game-picks' },
+      pick('pick-wizard', '🧙', 'Wizard', 'The trick-taking game of bids and wizards.', '3–6 players', 'Create Wizard room', 'wizard'),
+      pick('pick-love', '💌', 'Love Letter', 'Deliver your letter to the Princess — bluff, deduce, survive.', '2–4 players', 'Create Love Letter room', 'loveletter'),
+    ),
     h('div', { className: 'or' }, 'or join a friend'),
     h('div', { className: 'row' },
       codeInput,

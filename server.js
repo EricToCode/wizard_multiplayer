@@ -3,6 +3,12 @@ const http = require('http');
 const express = require('express');
 const { Server } = require('socket.io');
 const game = require('./game');
+const loveLetter = require('./loveletter');
+
+const GAMES = {
+  wizard: { min: 3, max: 6 },
+  loveletter: { min: loveLetter.MIN_PLAYERS, max: loveLetter.MAX_PLAYERS },
+};
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
@@ -10,7 +16,7 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 const ROOM_TTL_MS = 10 * 60 * 1000;
-const rooms = new Map(); // code -> { code, players:[{id,name,socketId,connected}], hostId, settings, state, cleanupTimer }
+const rooms = new Map(); // code -> { code, gameType, players:[{id,name,socketId,connected}], hostId, settings, state, cleanupTimer }
 
 function newCode() {
   const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -34,6 +40,7 @@ function viewFor(room, pid) {
   const s = room.state;
   const view = {
     code: room.code,
+    gameType: room.gameType,
     you: pid,
     hostId: room.hostId,
     settings: room.settings,
@@ -41,6 +48,10 @@ function viewFor(room, pid) {
     game: null,
   };
   if (!s) return view;
+  if (room.gameType === 'loveletter') {
+    view.game = loveLetter.viewFor(s, pid);
+    return view;
+  }
   const hand = (s.hands[pid] || []).slice().sort((a, b) => sortKey(a) - sortKey(b));
   const yourTurn = s.players[s.turn] === pid;
   const needBid = game.needsToBid(s, pid);
@@ -104,7 +115,8 @@ io.on('connection', (socket) => {
       if (!r.state) existing.name = name; // names are fixed once a game starts
     } else {
       if (r.state) return fail('That game has already started');
-      if (r.players.length >= 6) return fail('Room is full (6 players max)');
+      const max = GAMES[r.gameType].max;
+      if (r.players.length >= max) return fail(`Room is full (${max} players max)`);
       r.players.push({ id: playerId, name, socketId: socket.id, connected: true });
     }
     room = r;
@@ -129,11 +141,12 @@ io.on('connection', (socket) => {
     broadcast(r);
   }
 
-  socket.on('createRoom', ({ name, playerId } = {}) => {
+  socket.on('createRoom', ({ name, playerId, gameType } = {}) => {
     if (!playerId) return fail('Missing player id');
     leave();
     const r = {
       code: newCode(),
+      gameType: gameType in GAMES ? gameType : 'wizard',
       players: [],
       hostId: cleanId(playerId),
       settings: game.normalizeSettings(),
@@ -156,8 +169,8 @@ io.on('connection', (socket) => {
   socket.on('disconnect', leave);
 
   // Helper: run a game action for the current player and broadcast on success.
-  const act = (fn) => (...args) => {
-    if (!room || !room.state) return fail('No game in progress');
+  const act = (type, fn) => (...args) => {
+    if (!room || !room.state || room.gameType !== type) return fail('No game in progress');
     const err = fn(...args);
     if (err) return fail(err);
     broadcast(room);
@@ -166,6 +179,7 @@ io.on('connection', (socket) => {
   socket.on('updateSettings', (settings = {}) => {
     if (!room || room.hostId !== pid) return fail('Only the host can change settings');
     if (room.state) return fail('Game already started');
+    if (room.gameType !== 'wizard') return fail('This game has no settings');
     room.settings = game.normalizeSettings(settings);
     broadcast(room);
   });
@@ -173,15 +187,21 @@ io.on('connection', (socket) => {
   socket.on('startGame', () => {
     if (!room || room.hostId !== pid) return fail('Only the host can start');
     if (room.state) return fail('Game already started');
-    if (room.players.length < 3 || room.players.length > 6) return fail('Need 3–6 players');
-    room.state = game.createGame(room.players.map((p) => p.id), room.settings);
+    const { min, max } = GAMES[room.gameType];
+    if (room.players.length < min || room.players.length > max) return fail(`Need ${min}–${max} players`);
+    const ids = room.players.map((p) => p.id);
+    room.state = room.gameType === 'loveletter' ? loveLetter.createGame(ids) : game.createGame(ids, room.settings);
     broadcast(room);
   });
 
-  socket.on('chooseTrump', act(({ suit } = {}) => game.chooseTrump(room.state, pid, suit)));
-  socket.on('bid', act(({ n } = {}) => game.placeBid(room.state, pid, Number(n))));
-  socket.on('playCard', act(({ cardId } = {}) => game.playCard(room.state, pid, cardId)));
-  socket.on('nextRound', act(() => game.nextRound(room.state)));
+  socket.on('chooseTrump', act('wizard', ({ suit } = {}) => game.chooseTrump(room.state, pid, suit)));
+  socket.on('bid', act('wizard', ({ n } = {}) => game.placeBid(room.state, pid, Number(n))));
+  socket.on('playCard', act('wizard', ({ cardId } = {}) => game.playCard(room.state, pid, cardId)));
+  socket.on('nextRound', act('wizard', () => game.nextRound(room.state)));
+
+  socket.on('llPlay', act('loveletter', ({ cardId, target, guess } = {}) =>
+    loveLetter.playCard(room.state, pid, String(cardId), { target: target == null ? null : String(target), guess })));
+  socket.on('llNextRound', act('loveletter', () => loveLetter.nextRound(room.state)));
 
   socket.on('backToLobby', () => {
     if (!room || room.hostId !== pid) return fail('Only the host can do that');
@@ -193,4 +213,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`Wizard server listening on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Card game server listening on http://localhost:${PORT}`));
